@@ -1,0 +1,211 @@
+services:
+
+  # ── Infrastructure ────────────────────────────────────────────────────────────
+
+  postgres:
+    build: ./docker/postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongo:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Services ──────────────────────────────────────────────────────────────────
+
+  core-service:
+    build: ./core-service
+    ports:
+      - "3000:3000"
+    # Run migrations (using compiled JS) then start the server.
+    # DB_MIGRATION_DIRECTORY/EXTENSION override the defaults so knex
+    # uses dist/database/migrations/*.js instead of src/*.ts
+    command: >
+      sh -c "
+        npx knex --knexfile dist/lib/knex/knexfile.js migrate:latest &&
+        node dist/server.js
+      "
+    environment:
+      APP_STAGE: production
+      HOST: "0.0.0.0"
+      PORT: "3000"
+      DB_URL: "postgresql://postgres:postgres@postgres:5432/core_service"
+      DB_MIGRATION_DIRECTORY: dist/database/migrations
+      DB_MIGRATION_EXTENSION: js
+      DB_POOL_MIN: "2"
+      DB_POOL_MAX: "10"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      ACCESS_SECRET: "dev-secret-change-me"
+      REFRESH_SECRET: "dev-refresh-secret-change-me"
+      ACCESS_EXPIRES_IN: "1h"
+      REFRESH_EXPIRES_IN: "7d"
+      BCRYPT_SALT_ROUNDS: "12"
+      INTERNAL_HMAC_SECRET: "dev-hmac-secret-change-me"
+      CORS_ORIGINS: "*"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  order-service:
+    build: ./order-service
+    ports:
+      - "3001:3001"
+    # Run migrations for every configured region then start the HTTP server.
+    # migrate-all.ts reads REGIONS from env and runs tsx + knexfile.ts per region.
+    command: >
+      sh -c "
+        npx tsx scripts/migrate-all.ts &&
+        node dist/server.js
+      "
+    environment:
+      APP_STAGE: production
+      HOST: "0.0.0.0"
+      PORT: "3001"
+      APP_BASE_URL: "http://localhost:3001"
+      REGIONS: "eg"
+      DB_EG_HOST: postgres
+      DB_EG_PORT: "5432"
+      DB_EG_NAME: order_service_eg
+      DB_EG_USER: postgres
+      DB_EG_PASSWORD: postgres
+      ARCHIVE_DB_EG_HOST: postgres
+      ARCHIVE_DB_EG_PORT: "5432"
+      ARCHIVE_DB_EG_NAME: order_service_eg_archive
+      ARCHIVE_DB_EG_USER: postgres
+      ARCHIVE_DB_EG_PASSWORD: postgres
+      DB_POOL_MIN: "2"
+      DB_POOL_MAX: "10"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      ACCESS_SECRET: "dev-secret-change-me"
+      INTERNAL_HMAC_SECRET: "dev-hmac-secret-change-me"
+      CORE_SERVICE_URL: "http://core-service:3000"
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672"
+      KASHIER_MERCHANT_ID: test_merchant
+      KASHIER_API_KEY: test_key
+      KASHIER_WEBHOOK_SECRET: test_webhook_secret
+      CORS_ORIGINS: "*"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  order-worker:
+    build: ./order-service
+    command: ["node", "dist/worker.js"]
+    environment:
+      APP_STAGE: production
+      REGIONS: "eg"
+      DB_EG_HOST: postgres
+      DB_EG_PORT: "5432"
+      DB_EG_NAME: order_service_eg
+      DB_EG_USER: postgres
+      DB_EG_PASSWORD: postgres
+      ARCHIVE_DB_EG_HOST: postgres
+      ARCHIVE_DB_EG_PORT: "5432"
+      ARCHIVE_DB_EG_NAME: order_service_eg_archive
+      ARCHIVE_DB_EG_USER: postgres
+      ARCHIVE_DB_EG_PASSWORD: postgres
+      DB_POOL_MIN: "1"
+      DB_POOL_MAX: "5"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      ACCESS_SECRET: "dev-secret-change-me"
+      INTERNAL_HMAC_SECRET: "dev-hmac-secret-change-me"
+      CORE_SERVICE_URL: "http://core-service:3000"
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672"
+      KASHIER_MERCHANT_ID: test_merchant
+      KASHIER_API_KEY: test_key
+      KASHIER_WEBHOOK_SECRET: test_webhook_secret
+      APP_BASE_URL: "http://localhost:3001"
+    depends_on:
+      - order-service
+    restart: unless-stopped
+
+  analytics-service:
+    build: ./analytics-service
+    ports:
+      - "3002:3002"
+    environment:
+      APP_STAGE: production
+      HOST: "0.0.0.0"
+      PORT: "3002"
+      MONGO_URI: "mongodb://mongo:27017"
+      MONGO_DATABASE: analytics_service
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672"
+      RABBITMQ_ORDER_EVENTS_EXCHANGE: order-service.events
+      RABBITMQ_QUEUE: analytics-service.order-events
+      RABBITMQ_DLX: analytics-service.order-events.dlx
+      RABBITMQ_DLQ: analytics-service.order-events.dead
+      RABBITMQ_PREFETCH: "10"
+      RABBITMQ_CORE_EVENTS_EXCHANGE: core-service.events
+      RABBITMQ_CORE_EVENTS_QUEUE: analytics-service.core-events
+      ACCESS_SECRET: "dev-secret-change-me"
+      CORE_SERVICE_URL: "http://core-service:3000"
+      CORE_SERVICE_API_KEY: internal-api-key
+      RBAC_CACHE_TTL_SEC: "300"
+      EVENT_DEDUP_TTL_DAYS: "7"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  rabbitmq-data:
+  mongo-data:

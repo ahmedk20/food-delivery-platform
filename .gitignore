@@ -1,0 +1,17 @@
+# The three services live in their own repositories — see README.
+core-service/
+order-service/
+analytics-service/
+
+# Personal notes, not part of the project
+INTERVIEW_GUIDE.md
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+node_modules/
+.idea/
+.vscode/
+*.log
