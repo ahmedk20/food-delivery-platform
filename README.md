@@ -83,10 +83,6 @@ ways that are easy to get wrong: every unique constraint must include the partit
 `UNIQUE (public_id)` becomes `UNIQUE (public_id, created_at)`, and foreign keys into partitioned
 tables are enforced in the service layer rather than the database.
 
-**Money as integers.** Every monetary value is stored in the smallest currency unit (piastres, halalas)
-as an integer. Currency is resolved once at order placement and copied verbatim to every downstream
-row — the order owns its currency for life rather than re-deriving it.
-
 **Two-layer idempotency.** Order placement, payment initiation, cancellation, and payouts all accept
 an `Idempotency-Key`. Redis is the fast path; an `idempotency_keys` table is the fallback when Redis
 is unavailable. Kashier webhook replays are additionally deduplicated by a database unique constraint.
@@ -99,8 +95,6 @@ affinity. Clients are authorized at handshake and receive the channels they may 
 Assignment searches candidates within a radius, waits for an accept, and falls through to the next
 candidate on timeout, then to broadcast after repeated failures.
 
-**No stored cloud credentials.** GitHub Actions authenticates to AWS through OIDC federation; the
-deploy role's trust policy is scoped to the exact repositories and issues short-lived tokens.
 
 ---
 
